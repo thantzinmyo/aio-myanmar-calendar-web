@@ -1,0 +1,80 @@
+# Deploy the Flutter web (PWA) build to GitHub Pages.
+#
+# The PWA lives at app.calendar.aiohubpsm.app (separate subdomain from the
+# app-info landing site at calendar.aiohubpsm.app). GitHub Pages serves one
+# site per repo, so this workflow belongs in the PWA's own repo.
+name: Deploy Web (PWA) to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Sets permissions of the GITHUB_TOKEN to allow deployment to GitHub Pages.
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Allow only one concurrent deployment, skipping runs queued between the
+# run in-progress and latest queued. Do not cancel in-progress runs, as
+# that would leave a half-deployed site.
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build Flutter web
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter 3.50.1
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.1"
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      # --no-web-resources-cdn is REQUIRED: by default Flutter loads CanvasKit
+      # from the gstatic CDN, which (a) breaks offline-first (the PWA would
+      # not boot without network) and (b) may be slow/unreachable for users
+      # in Myanmar. With the flag, CanvasKit is bundled into build/web and
+      # cached by our own service worker (web/sw.js).
+      #
+      # Offline note: Flutter 3.50/3.51 ships a service worker
+      # (flutter_service_worker.js) that UNREGISTERS ITSELF on activation —
+      # the default build has NO offline support. web/sw.js provides it
+      # instead (precache + cache-first); it is registered from web/index.html.
+      - name: Build web (release)
+        run: flutter build web --release --no-web-resources-cdn
+
+      # Stamp the deploy's commit SHA into the service worker so every deploy
+      # installs a fresh cache and browsers never serve a stale app shell.
+      - name: Stamp service worker cache version
+        run: sed -i "s/__BUILD_ID__/${GITHUB_SHA}/" build/web/sw.js
+
+      - name: Set Pages custom domain
+        run: echo "app.calendar.aiohubpsm.app" > build/web/CNAME
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/web
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
